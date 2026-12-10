@@ -327,6 +327,19 @@ test("a Task already completed is not reopened by a message in its chat", async 
 
   assert.equal(tasks.listAttemptsByTask(task.id).length, 1, "no attempt of a completed Task");
   assert.equal(db.getTask(task.id).status, "completed", "a Task that is done stays done");
+  assert.equal(briefs.briefExists(sessionId), false, "and no brief of a new attempt is written for it");
+  assert.equal(execution.hasLiveTaskRun(), false, "the queue's gate does not wait on a follow-up");
+
+  // The follow-up's run reaching its own end writes nothing either: it is watched so
+  // that a turn a compaction cut short can be carried back on, and that is all
+  // (task-followup-compaction.test.mjs).
+  await pis.get(sessionId).end("the follow-up's answer");
+  await flush(3000);
+
+  assert.equal(tasks.listAttemptsByTask(task.id).length, 1, "still the one attempt that closed it");
+  assert.equal(db.getAttempt(attempt.id).status, "completed", "written as it was");
+  assert.equal(db.getTask(task.id).status, "completed", "and the Task is where it was");
+  assert.equal(execution.hasLiveTaskRun(), false, "with nothing left watched");
 });
 
 test("a resume whose line never reached pi leaves no attempt behind", async () => {

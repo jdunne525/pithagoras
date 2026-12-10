@@ -29,8 +29,10 @@ interface TaskRun {
   taskId: string;
   /** First event seq to search for the completion promise (reads forward only). */
   startSeq: number;
-  /** The attempt row created for it. */
-  attemptId: string;
+  /** The attempt row created for it. Absent for a run that opens no attempt of
+      its own — a follow-up into a chat whose Task is already closed, which is
+      watched for its end and writes nothing at it. */
+  attemptId?: string;
   /** The fresh session the attempt worked in. */
   sessionId: string;
   /** Where this attempt's brief file is, as its agent reads it; unset when it could
@@ -48,11 +50,25 @@ interface TaskRun {
   /** Set once the run has settled, whether by ending or stopping, so a later
       stop or second end cannot double-count it. */
   ended: boolean;
+  /** A run watched only for the sake of its own end, with nothing of the Task's
+      lifecycle riding on it: a follow-up message typed into a chat whose Task is
+      already closed. It lives in `followUps` rather than `runs`, so nothing that
+      asks for a Task's live attempt — `liveRunOf`, and the stop, delete and rerun
+      paths behind it — finds a run that owns no attempt. */
+  watchOnly?: boolean;
 }
 
 /** Runs currently executing, keyed by their session. A Task has at most one
     live attempt at a time; a new attempt replaces the old rather than doubling. */
 const runs = new Map<string, TaskRun>();
+
+/** Runs watched only for their own end, keyed by their session: the follow-ups
+    into closed Tasks' chats. They are watched because the end of a run is where a
+    turn a compaction cut short is decided, and that decision belongs to a chat
+    whether or not anything is going to be written from it; they are kept apart
+    from `runs` because they open no attempt, settle nothing and hold no gate.
+    Nothing else reads this map: it is the registry `trackEnd` writes back to. */
+const followUps = new Map<string, TaskRun>();
 
 /** The live run of a Task, if any is still going. */
 export const liveRunOf = (taskId: string): TaskRun | undefined =>
@@ -78,13 +94,19 @@ const judging = new Set<string>();
  *  — which is what the queue loop of every Project reads before it takes a Task:
  *  one agent at a time, and no next Task begun over a present one that is not
  *  done. A run that ended but whose outcome has not been written is not work the
- *  queue may start beside either, so both states answer here. */
+ *  queue may start beside either, so both states answer here. A follow-up into a
+ *  chat whose Task is already closed is not counted: that Task is present and done,
+ *  so nothing of the queue waits on a chat its person is reading — as an ordinary
+ *  chat is not, and as this chat was before it was watched at all. Watching it is
+ *  for its own turn, not for the gate. */
 export const hasLiveTaskRun = (): boolean =>
   judging.size > 0 || [...runs.values()].some((r) => !r.ended);
 
-/** Remove a run from the registry without touching its settled status. */
+/** Remove a run from the registry without touching its settled status. A run
+    watched only for its end is kept in its own map, so it goes from there. */
 const forget = (run: TaskRun): void => {
-  runs.delete(run.sessionId);
+  if (run.watchOnly) followUps.delete(run.sessionId);
+  else runs.delete(run.sessionId);
 };
 
 /**
@@ -144,7 +166,7 @@ export const startTask = (taskId: string): { task: db.TaskRow; attempt: db.TaskA
   if (existing) {
     return {
       task,
-      attempt: db.getAttempt(existing.attemptId)!,
+      attempt: db.getAttempt(existing.attemptId!)!,
       sessionId: existing.sessionId,
     };
   }
@@ -221,7 +243,7 @@ export const stopTask = (taskId: string): db.TaskRow => {
     run.ended = true;
     forget(run);
     // Settled before the abort resolves, so the view reflects the stop at once.
-    tasks.finishAttempt(run.attemptId, "stopped");
+    tasks.finishAttempt(run.attemptId!, "stopped");
     // An intentional stop is its own state, kept distinct from a natural-end
     // failure. Retain the attempt/session as history; it can be Rerun later.
     // The brief goes with the attempt: nothing is going to read it again.
@@ -373,6 +395,14 @@ function trackEnd(run: TaskRun, started = false): void {
   let compactionSeen = false;
   let endedByCompaction = false;
   let carries = 0;
+  // Whether this run ever did work of pi's own: a turn started, or an answer written.
+  // A run watched only for its end is registered for every line into the chat, and a
+  // slash command completes inside `prompt()` without ever starting a turn: a `/compact`
+  // of an idle chat that answered it had nothing to take out of it is a refusal of a
+  // room, not a turn left unfinished, and picking that up would start a run nobody
+  // asked for. A follow-up is carried on only where its own run had work in hand,
+  // which is every shape where the work was cut short.
+  let workSeen = false;
   // A carry of this run the room refused sits in the room's queue until the
   // holder lets go. One waiting line is enough for this turn; see below.
   let carryWaiting = false;
@@ -383,6 +413,14 @@ function trackEnd(run: TaskRun, started = false): void {
     // belongs here, and that mechanism sends its own line.
     if (possiblyCompacting()) return;
     if (endedByCompaction && carries < COMPACT_CARRY_BUDGET) {
+      // A follow-up whose run never started a turn of pi's has no work in hand to
+      // carry: the line that got this far was a command, and the compaction beside it
+      // said nothing about unfinished work. This is the end of that run, and of its
+      // watching.
+      if (run.watchOnly && !workSeen) {
+        settle();
+        return;
+      }
       // Never into a run that is going: pi queues the line into that run, where
       // the model reads it as an order to start working again — which is how a
       // chat comes to answer the same sentence every turn and never finish. The
@@ -472,6 +510,7 @@ function trackEnd(run: TaskRun, started = false): void {
       try {
         const answer = JSON.parse(row.payload)?.message;
         if (answer?.role === "assistant") {
+          workSeen = true;
           // An errored answer beside a compaction, and an answer whose reason names
           // a request that was stopped (the model's words for the same end: pi ends
           // the run on being run away with a compaction, or with an ask of the
@@ -487,6 +526,10 @@ function trackEnd(run: TaskRun, started = false): void {
       } catch {
         // A message that cannot be read says nothing about where the run ends.
       }
+      return;
+    }
+    if (row.type === "turn_start") {
+      workSeen = true;
       return;
     }
     let status: string | undefined;
@@ -542,6 +585,12 @@ const finishSettled = async (run: TaskRun): Promise<void> => {
   if (run.ended) return;
   run.ended = true;
   forget(run);
+  // A run watched only for its end — a follow-up into a chat whose Task is already
+  // closed — has no attempt to judge, no outcome to write and no brief of its own, so
+  // there is nothing to read and nothing to hold the gate with. The Task above it is
+  // closed, and a line typed into its chat does not reopen it: the watching existed
+  // for the turn a compaction cut short, and that is over with the run.
+  if (run.watchOnly) return;
   // The gate holds across the whole judgement below: the run has gone, but the
   // Task is not done until its outcome is written, and a loop that polled in
   // between the two would otherwise move on to the next Task in its Project —
@@ -551,7 +600,7 @@ const finishSettled = async (run: TaskRun): Promise<void> => {
   judging.add(run.taskId);
   try {
     const completed = await waitForCompletionPromise(run.sessionId, run.startSeq);
-    tasks.finishAttempt(run.attemptId, completed ? "completed" : "failed");
+    tasks.finishAttempt(run.attemptId!, completed ? "completed" : "failed");
     // The attempt is over: its brief has nothing left to hold for the run. A retry
     // of the Task is a fresh session with a brief of its own.
     removeBrief(run.sessionId);
@@ -607,8 +656,12 @@ const finishSettled = async (run: TaskRun): Promise<void> => {
  * A chat with no attempt pointing at it is an ordinary chat and is left alone. A
  * child chat works under its parent's run and is left alone too — its own end is
  * nobody's Task, and its parent's run is watched on its own session. A Task that
- * already has a live attempt is not started a second time beside it, and one
- * already completed has nothing left to close.
+ * already has a live attempt is not started a second time beside it.
+ *
+ * A Task already completed is not opened again: a line typed into its chat is a
+ * follow-up, not an attempt, and nothing of the Task's lifecycle is written from it.
+ * It is watched all the same, because the run reaching its end there is where a turn
+ * a compaction cut short is decided — see the follow-up branch below.
  *
  * Nothing here is worth losing the person's message over, so a failure to read or
  * write the Task is said and the chat is left to run unwatched; the next message
@@ -627,14 +680,42 @@ const takeOverResumedRun = (sessionId: string): TaskRun | undefined => {
   const session = db.getSession(sessionId);
   // A child chat is part of the run that made it, not an attempt of its own.
   if (!session || session.parent_id) return undefined;
-  // Already watched, whether by the portal's own start or by an earlier resume.
-  if (runs.has(sessionId)) return undefined;
+  // Already watched, whether by the portal's own start, by an earlier resume, or
+  // as a follow-up of a closed Task.
+  if (runs.has(sessionId) || followUps.has(sessionId)) return undefined;
   const parent = db.taskRunOf(sessionId);
   if (!parent) return undefined;
   // Read from the row, not from the service: a Task that is gone is nobody's
   // parent, and a chat's message must not fail over a lookup of one.
   const task = db.getTask(parent.taskId);
-  if (!task || task.status === "completed") return undefined;
+  if (!task) return undefined;
+  // A Task that is closed stays closed. A line typed into its chat is a follow-up:
+  // no attempt row, no status moved, no brief written, nothing for the queue's gate
+  // to wait on. It is watched exactly as an active attempt is, because what the
+  // watching is for is the end of the run — the moment a turn a compaction cut short
+  // is carried back on in the same conversation — and a follow-up's work lives in
+  // that conversation just as an attempt's does. Left unwatched it was the difference
+  // a person saw between a Task being worked on and one already finished: the chat
+  // ran, pi's own compaction caught the turn, the turn pi started after that came
+  // back refused (`This operation was aborted`), and the chat read idle and stayed
+  // there. An active Task's run was carried on by its watcher; a closed one had no
+  // watcher, so nothing came.
+  if (task.status === "completed") {
+    const run: TaskRun = {
+      taskId: task.id,
+      sessionId,
+      // Read forward from this message: what the chat said before it is the attempt
+      // that closed the Task, and that attempt is already written.
+      startSeq: db.latestSeq(),
+      ended: false,
+      watchOnly: true,
+    };
+    followUps.set(sessionId, run);
+    // The message is already on its way, so the run counts as working from here.
+    trackEnd(run, true);
+    console.log(`[portal] task ${task.id} follow-up watched in chat ${sessionId}`);
+    return run;
+  }
   if (liveRunOf(task.id)) return undefined;
   // A run of this Task that has ended and is being judged: its outcome is on its
   // way to being written, and a resume taken up in that window would have the two
@@ -678,14 +759,24 @@ const takeOverResumedRun = (sessionId: string): TaskRun | undefined => {
  *
  * A line a Stop got in front of starts no run, so the attempt opened for it is
  * taken back out rather than left in the Task's history as a run that never went,
- * and the Task goes back to the state the resume found it in. The watcher is
- * already watching; `ended` is what it checks before doing anything, so there is
- * nothing to unwire.
+ * and the Task goes back to the state the resume found it in. A follow-up of a
+ * closed Task took up nothing but its watching, so that is all there is to give
+ * back. The watcher is already watching; `ended` is what it checks before doing
+ * anything, so there is nothing to unwire.
  */
 export const abandonResumedRun = (sessionId: string): void => {
   try {
-    const run = runs.get(sessionId);
-    if (!run || run.resumeTo === undefined) return;
+    const run = runs.get(sessionId) ?? followUps.get(sessionId);
+    if (!run) return;
+    if (run.watchOnly) {
+      // Nothing was taken up for a follow-up beyond the watching itself.
+      run.ended = true;
+      forget(run);
+      return;
+    }
+    // A run the portal started settles its own attempt at its own end; only a
+    // takeover opened an attempt to hand back.
+    if (run.resumeTo === undefined || !run.attemptId) return;
     run.ended = true;
     forget(run);
     db.deleteAttempt(run.attemptId);
