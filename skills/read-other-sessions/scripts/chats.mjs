@@ -138,35 +138,60 @@ function keyOf(p) {
   return WIN ? s.toLowerCase() : s;
 }
 
-/** Where the portal keeps its records, from what this process was given. */
-function findDataDir(opts) {
-  // Pointed at on purpose: only that place is tried, so a typo says so instead of
-  // quietly reading some other portal's database.
-  if (opts.db) return path.dirname(toNative(opts.db));
-  if (opts.data) return toNative(opts.data);
-  const candidates = [];
-  if (process.env.DATA_DIR) candidates.push(process.env.DATA_DIR);
-  // A portal session knows its own transcript file: <data>/sessions/<id>/<file>.jsonl.
+/**
+ * Where the portal's records could be, most specific first.
+ *
+ * Pointed at on purpose with --data/--db: only that place is tried, so a typo says
+ * so instead of quietly reading some other portal's database.
+ */
+function dataDirCandidates(opts) {
+  if (opts.db) return [path.dirname(toNative(opts.db))];
+  if (opts.data) return [toNative(opts.data)];
+  const out = [];
+  if (process.env.DATA_DIR) out.push(toNative(process.env.DATA_DIR));
+  // A portal session knows its own transcript file, <data>/sessions/<id>/<file>.jsonl,
+  // so the data directory is a few parents above it — but the depth is not guaranteed
+  // (a container's session folder is mounted as /sessions), so walk up and take the
+  // first that holds a portal.db.
   const sessionFile = process.env.PI_SESSION_FILE;
-  if (sessionFile) candidates.push(path.dirname(path.dirname(toNative(sessionFile))));
-  candidates.push(path.join(process.cwd(), "data"));
-  for (const c of candidates) {
-    const dir = toNative(c);
+  if (sessionFile) {
+    let dir = path.dirname(toNative(sessionFile));
+    for (let i = 0; i < 4 && dir !== path.dirname(dir); i++) {
+      out.push(dir);
+      dir = path.dirname(dir);
+    }
+  }
+  out.push(toNative(path.join(process.cwd(), "data")));
+  return out;
+}
+
+function findDataDir(opts) {
+  for (const dir of dataDirCandidates(opts)) {
     if (existsSync(path.join(dir, "portal.db"))) return dir;
   }
-  return candidates.length ? toNative(candidates[0]) : null;
+  return null;
 }
 
 function openDb(opts) {
+  if (opts.db) {
+    const given = toNative(opts.db);
+    if (!existsSync(given)) die(`no database at ${given}`, 1, "--db names the file itself; --data names the folder holding portal.db.");
+    return open(given, path.dirname(given));
+  }
   const dir = findDataDir(opts);
-  const file = opts.db ? toNative(opts.db) : dir ? path.join(dir, "portal.db") : null;
-  if (!file || !existsSync(file)) {
+  if (!dir) {
+    const looked = dataDirCandidates(opts).slice(0, 5).join(", ");
     die(
-      `no portal database found${dir ? ` (looked for ${path.join(dir, "portal.db")})` : ""}`,
+      `no portal database found — looked for portal.db in: ${looked}`,
       1,
       "The portal's records are not reachable from here: a task run in its own container gets only its workspace and its own session folder mounted, and a sandbox that denies <data>/portal.db says so as a permission error. Pass --data <dir> or --db <file> if they are somewhere else; otherwise say what is blocked rather than looking for another copy.",
     );
   }
+  return open(path.join(dir, "portal.db"), dir);
+}
+
+/** The database opened read-only, with the failure a sandbox leaves said as that. */
+function open(file, dir) {
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
@@ -176,7 +201,7 @@ function openDb(opts) {
     }
     die(`cannot open ${file}: ${e.message}`);
   }
-  return { handle: db, file, dir: dir || path.dirname(file), prepare: (sql) => db.prepare(sql) };
+  return { handle: db, file, dir, prepare: (sql) => db.prepare(sql) };
 }
 
 /** The folder the chats belong to, as a key: a path, a bare name, or "home". */

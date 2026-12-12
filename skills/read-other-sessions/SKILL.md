@@ -16,9 +16,11 @@ One script does both. It opens the database read-only and writes nothing.
 node "<this skill's folder>/scripts/chats.mjs" <command> [--flags]
 ```
 
-`<data>` is found by itself: `DATA_DIR`, else the parent of `PI_SESSION_FILE`
-(this chat's own transcript file), else `./data`. `--data <dir>` or `--db <file>`
-point at another portal's records.
+`<data>` is found by itself: `DATA_DIR`, else walked up from `PI_SESSION_FILE`
+(this chat's own transcript file) until a folder holding `portal.db` is reached,
+else `./data`. It works from any folder you run it in. `--data <dir>` or `--db
+<file>` name the records instead, and then only that place is tried — a typo there
+says so rather than reading some other portal.
 
 ## 1. Say which portal you are reading
 
