@@ -193,10 +193,16 @@ so they are there without anyone adding them. They appear in Settings → Agent 
 [Skills](/guide/skills) under "Built in and from packages", read-only — editing
 one in place would be lost on the next deploy without saying so.
 
-There is one so far. **`skill-creator`** teaches the agent to write skills: the
+There are two so far. **`skill-creator`** teaches the agent to write skills: the
 format, the frontmatter and the ways it silently fails, how to split detail into
 supporting files, and where to write one so it loads. Ask the agent to remember
 a procedure and it has somewhere to put it.
+
+**`read-other-sessions`** answers what another chat said. It lists the chats whose
+folder is a project you name, then prints one of them — prompts, answers, what a
+compaction left of a long run — from the portal's database and pi's session files,
+opened read-only. It is written for any project, so a chat anywhere can read a
+chat somewhere else.
 
 ::: tip A skills directory holds directories
 pi treats any `.md` file sitting directly in a skills root as a skill in its own
