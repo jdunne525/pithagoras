@@ -130,6 +130,36 @@ export function tasksRouter(): Router {
     }
   });
 
+  // Hold: set a Task aside, so the queue passes over it as though it were not
+  // there. A distinct verb from /status because it is a flag beside the status,
+  // not a state of its own — the Task keeps reading what it was.
+  //
+  // A Task whose run is going is unwound first, the way Delete unwinds one: the
+  // point of holding it is that nothing keeps working on it, and the attempt it
+  // leaves is history the same as a Stop's. The unwinding is the execution
+  // module's, so it is composed here as Delete composes it; the hold itself is
+  // the Task service's rule.
+  router.post("/projects/:name/tasks/:id/hold", (req, res) => {
+    try {
+      if (tasks.getTask(req.params.id).status === "running") stopTask(req.params.id);
+      res.json(expose(tasks.setTaskHold(req.params.id, true)));
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
+  // Release a hold: the Task is queue work again. What was set aside before it
+  // was held is not restored state for state — a Task that is not done goes back
+  // to pending, as Rerun leaves it, so one click puts it back in reach of the
+  // queue instead of leaving the loop stalled on it.
+  router.post("/projects/:name/tasks/:id/unhold", (req, res) => {
+    try {
+      res.json(expose(tasks.setTaskHold(req.params.id, false)));
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+
   // Delete a task (and its attempts). If it is still running, unwind the pi
   // process behind it first so nothing keeps working once the row is gone.
   router.delete("/projects/:name/tasks/:id", (req, res) => {
@@ -158,7 +188,8 @@ export function tasksRouter(): Router {
 
   // Begin a fresh autonomous run of a Task. This creates the session the
   // attempt works in and hands the Task to it, so the browser passes nothing
-  // but the id and gets back the new attempt and its session.
+  // but the id and gets back the new attempt and its session. A Task on hold is
+  // refused (400): holding one says it is not work, and this is no exception.
   router.post("/projects/:name/tasks/:id/start", (req, res) => {
     try {
       res.status(201).json(startTask(req.params.id));

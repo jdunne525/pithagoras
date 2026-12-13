@@ -283,6 +283,9 @@ export interface Task {
   title: string;
   description: string;
   status: "pending" | "running" | "completed" | "failed" | "stopped";
+  /** 1 when this Task is set aside and the queue passes over it, 0 when not.
+      Beside `status`, not one of it: a held Task still reads what it was. */
+  on_hold: number;
   attempts: number;
   max_attempts: number | null;
   created_at: string;
@@ -772,6 +775,19 @@ export const api = {
     "finished by hand" action, distinct from a run finishing on its own. */
   completeTask: (project: string, id: string) =>
     json<Task>(`/api/projects/${encodeURIComponent(project)}/tasks/${id}/complete`, {
+      method: "POST",
+    }),
+  /** Put a Task on hold: the queue walks past it as though it were not in the
+    list, and nothing starts an attempt of it. A run going on it is unwound by
+    the server first, the way a delete unwinds one. */
+  holdTask: (project: string, id: string) =>
+    json<Task>(`/api/projects/${encodeURIComponent(project)}/tasks/${id}/hold`, {
+      method: "POST",
+    }),
+  /** Release a hold: the Task is queue work again. Unless it is already done it
+    comes back pending, so the one click also puts it in reach of the queue. */
+  unholdTask: (project: string, id: string) =>
+    json<Task>(`/api/projects/${encodeURIComponent(project)}/tasks/${id}/unhold`, {
       method: "POST",
     }),
   /** Project-level queue loop control (Phase 5): start/stop the server-owned

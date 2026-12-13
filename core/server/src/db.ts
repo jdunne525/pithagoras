@@ -152,6 +152,11 @@ export interface TaskRow {
   title: string;
   description: string;
   status: TaskStatus;
+  /** Set aside by hand: the queue walks past it as though it were not there.
+      Kept beside `status` rather than as another status, because a Task on hold
+      still reads what it was — waiting, stopped, failed — and a Task finishing
+      by hand while held is done, not held. */
+  on_hold: number;
   /** Queue slot within its project's Tasks; lower comes first (added Phase 2). */
   position: number;
   /** How many attempts have been started. */
@@ -340,6 +345,11 @@ function schema(db: Database.Database): void {
       description TEXT NOT NULL DEFAULT '',
       -- pending | running | completed | failed | stopped
       status TEXT NOT NULL DEFAULT 'pending',
+      -- Set aside by hand (0/1). A held Task is not queue work: the loop passes
+      -- over it, and nothing starts an attempt of it. Not a status: the Task
+      -- keeps reading what it was when it was put aside, so releasing the hold
+      -- can put it back where it was left.
+      on_hold INTEGER NOT NULL DEFAULT 0,
       attempts INTEGER NOT NULL DEFAULT 0,
       max_attempts INTEGER,
       -- Queue slot within this project's Tasks; lower comes first. Added in
@@ -1462,6 +1472,12 @@ function migrate(d: Database.Database): void {
       next.set(r.workspace, n);
       d.prepare("UPDATE tasks SET position = ? WHERE id = ?").run(n, r.id);
     }
+  }
+  // Putting a Task on hold (its own flag, not a status): every Task of a
+  // database made before this column was never held, which is what the default
+  // writes.
+  if (taskCols.length && !taskCols.includes("on_hold")) {
+    d.exec("ALTER TABLE tasks ADD COLUMN on_hold INTEGER NOT NULL DEFAULT 0");
   }
   // The queue: a project's Tasks in the order the user set them. Made here,
   // after the column exists, so it works whether migrate just added it or a
@@ -4473,6 +4489,8 @@ export interface UpdatableTaskFields {
   title?: string;
   description?: string;
   status?: TaskStatus;
+  /** 1 when the Task is set aside and the queue passes over it, 0 when not. */
+  on_hold?: number;
   attempts?: number;
   max_attempts?: number | null;
   started_at?: string | null;

@@ -18,9 +18,11 @@ import { freePort, inProcessHome } from "./server-harness.mjs";
 // src/schema-version.ts (once for the release, not once for each change),
 // pin the new version and fingerprint here, and have an upgrade test for what
 // changed (below) that starts from a database made before it.
-const PINNED = { version: 17, fingerprint: "303eb078327182556091fb4967ec6610bc6d2ca1cd316caede7013ca7a52687e" };
-// The schema of version 16, the one pinned before, is ba52cad83d268b2700843d8970a6f880eaa924ae3076b3ab66414b2af22eeb1a:
-// what this branch adds on top of it are the Tasks, Task attempt and Script tables.
+const PINNED = { version: 18, fingerprint: "8898647543b33f1ee3d90931048824a9cb20c7f8e486a0bb0acf64d3a61e0ee3" };
+// The schema of version 17, the one pinned before, is 303eb078327182556091fb4967ec6610bc6d2ca1cd316caede7013ca7a52687e:
+// what version 18 adds on top of it is the flag that puts a Task on hold.
+/** The schema of version 17, as it is on this branch: a tasks table with nothing to hold a Task with. */
+const V17_FINGERPRINT = "303eb078327182556091fb4967ec6610bc6d2ca1cd316caede7013ca7a52687e";
 /** The schema of version 15, as it is on this branch, which has the tables version 17 added: no chat is one nobody attends, and every child takes its parent's tools. */
 const V15_FINGERPRINT = "ac08b4f7b644cd655c8d3fff8a4f05ced66f84be362307904a5e0280d9ac5213";
 /** The schema of version 14: no index on the questions a chat asked. */
@@ -41,11 +43,24 @@ const home = inProcessHome("pithagoras-schema-");
 const { SCHEMA_VERSION } = await import("../dist/schema-version.js");
 const { getDb } = await import("../dist/db.js");
 
-/** A database of the schema of version 15 at `file`, open: a fresh one, whose chats are all attended and whose children take their parents' tools. */
+/** What a database of a version before 18 does not have: the flag that holds a Task.
+    Every reconstruction below starts from a fresh database, so it is dropped out of
+    each one — which is also what the upgrades are then checked to put back. */
+const WITHOUT_HOLD = "ALTER TABLE tasks DROP COLUMN on_hold";
+
+/** A database of the schema of version 15 at `file`, open: a fresh one, whose chats are all attended and whose children take their parents' tools, and whose Tasks have nothing to hold them out of the queue with. */
 function freshAt15(file) {
   getDb().exec(`VACUUM INTO '${file}'`);
   const d = new Database(file);
-  d.exec("ALTER TABLE sessions DROP COLUMN unattended; ALTER TABLE sessions DROP COLUMN tools_from;");
+  d.exec(`ALTER TABLE sessions DROP COLUMN unattended; ALTER TABLE sessions DROP COLUMN tools_from; ${WITHOUT_HOLD}`);
+  return d;
+}
+
+/** A database of the schema of version 17 at `file`, open: this branch's schema with nothing on a Task to hold it with, which is what version 18 adds. */
+function freshAt17(file) {
+  getDb().exec(`VACUUM INTO '${file}'`);
+  const d = new Database(file);
+  d.exec(WITHOUT_HOLD);
   return d;
 }
 
@@ -1633,6 +1648,34 @@ test("a database of version 15, or of 14, is backed up and given chats nobody at
     } finally {
       now.close();
     }
+  }
+});
+
+// Putting a Task on hold is a column of its own (version 18), so a database of
+// version 17 has Tasks and nothing to set one aside with: every Task it holds
+// was never held, and the upgrade says so without touching anything else.
+test("a database of version 17 is given the flag that holds a Task, and every Task it had is not held", async () => {
+  const dir = path.join(home, "hold-from-17");
+  mkdirSync(dir, { recursive: true });
+  const d = freshAt17(path.join(dir, "portal.db"));
+  d.pragma("user_version = 17");
+  assert.equal(schemaFingerprint(d), V17_FINGERPRINT, "the schema of version 17");
+  d.prepare("INSERT INTO tasks (id, workspace, title, status, attempts, position) VALUES ('t1', '/w/site', 'Set aside later', 'failed', 2, 1)").run();
+  d.close();
+  assert.deepEqual(upgradeCheck(path.join(dir, "portal.db")), { needed: true, from: 17 });
+  assert.match(await upgraded(dir), new RegExp(`upgrading the database from version 17 to ${SCHEMA_VERSION}`));
+  assert.match(path.basename(backupsIn(path.join(dir, "backups"))[0]), /^portal-v17-\d{8}-\d{6}\.db$/);
+
+  const now = new Database(path.join(dir, "portal.db"), { readonly: true });
+  try {
+    assert.deepEqual([now.pragma("user_version", { simple: true }), schemaFingerprint(now)], [SCHEMA_VERSION, PINNED.fingerprint]);
+    assert.deepEqual(
+      now.prepare("SELECT id, title, status, attempts, position, on_hold FROM tasks").all(),
+      [{ id: "t1", title: "Set aside later", status: "failed", attempts: 2, position: 1, on_hold: 0 }],
+      "the Task is not held, and none of what it was is moved by the column being added",
+    );
+  } finally {
+    now.close();
   }
 });
 

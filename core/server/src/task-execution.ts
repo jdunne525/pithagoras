@@ -157,11 +157,17 @@ const writeRunBrief = (
  * session's SSE stream carries its events to the Tasks view.
  *
  * A Task already running is reported back unchanged rather than started twice.
+ * A Task on hold is refused outright: a held Task is not work, and the queue
+ * that reaches this only ever asks for Tasks it did not pass over — a start
+ * through the API must not run one the person set aside.
  * When the agent finishes on its own the attempt cannot tell it succeeded,
  * so a natural end asks completion detection to judge it — see finishSettled.
  */
 export const startTask = (taskId: string): { task: db.TaskRow; attempt: db.TaskAttemptRow; sessionId: string } => {
   const task = tasks.getTask(taskId);
+  if (task.on_hold) {
+    throw new tasks.TaskError("invalid", `Task "${taskId}" is on hold`);
+  }
   const existing = liveRunOf(taskId);
   if (existing) {
     return {

@@ -15,7 +15,9 @@ import * as tasks from "./tasks.js";
  * comes back pending with its attempts kept as history, so the loop runs that
  * same Task again. A Task that cannot be run again at all — failed, or stopped
  * by hand — cannot be bypassed either, and the loop stalls until the person
- * intervenes.
+ * intervenes. A Task the person put on hold is the exception: it is work set
+ * aside, so the loop passes over it as though it were not in the list and works
+ * whatever was queued behind it.
  *
  * Minimal per-project state (running flag + current task) is persisted so a
  * restart could later recover an interrupted loop. Recovery itself is Phase 8;
@@ -128,6 +130,9 @@ export function stopLoop(workspace: string): void {
  *
  * The queue is walked in order, and the first Task that is not finished decides
  * on its own — nothing behind it is ever taken over it:
+ *   - a Task on hold is passed over entirely, as though the row were not there:
+ *     it is work the person set aside, so the queue goes on to whatever they
+ *     queued behind it rather than stalling on it;
  *   - a pending Task is the next work, and the only one the loop may start;
  *   - a running Task is the present one. Its run may be going, or it may have
  *     reached its end and be being judged: for the whole of that read the Task
@@ -145,6 +150,9 @@ export function stopLoop(workspace: string): void {
  */
 function nextWorkItem(workspace: string): ReturnType<typeof listTasksByWorkspace>[number] | undefined {
   for (const t of listTasksByWorkspace(workspace)) {
+    // Set aside on purpose: not queue work while it is held, so the walk moves
+    // past it the way it moves past a finished Task.
+    if (t.on_hold) continue;
     if (t.status === "pending") return t;
     // Finished, so the walk moves on to whatever the person queued behind it.
     if (t.status === "completed") continue;

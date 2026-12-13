@@ -16,9 +16,10 @@ import { DATA_DIR } from "./data-dir.js";
  * loading the database module, which opens the database as it is used.
  *
  * Upstream raised this to 16 with the portal's own changes; the Tasks, Task
- * attempt and Script tables this branch added sit on top of that, so 17.
+ * attempt and Script tables this branch added sit on top of that, so 17, and
+ * the flag that puts a Task on hold on top of that, so 18.
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** The database file. */
 export const dbFile = () => path.join(DATA_DIR, "portal.db");

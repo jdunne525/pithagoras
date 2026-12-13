@@ -128,6 +128,38 @@ export const completeTask = (id: string): db.TaskRow => {
   return setTaskStatus(id, "completed")!;
 };
 
+/**
+ * Put a Task on hold, or take it off.
+ *
+ * A held Task is not queue work at all: the queue loop walks past it as though
+ * it were not there, and nothing starts an attempt of it (see `startTask`, and
+ * `nextWorkItem` in the loop). It is a flag beside the status rather than a
+ * sixth status, because putting a Task aside says nothing about how it ended:
+ * a Task stopped mid-run still reads stopped while held, and taking it off hold
+ * has something to put back on the queue.
+ *
+ * Putting one aside changes no state of its own. Releasing it does: a Task that
+ * is not done goes back to pending with its spent attempts cleared, exactly as
+ * Rerun leaves it, so one click is enough to have the queue take it again — a
+ * Task released still reading failed or stopped would otherwise stall the loop
+ * on the very Task the person just let go. A completed Task stays completed;
+ * nothing of its history is touched either way.
+ */
+export const setTaskHold = (id: string, held: boolean): db.TaskRow => {
+  const task = getTask(id);
+  if (held) return db.updateTaskFields(id, { on_hold: 1 })!;
+  const fields: db.UpdatableTaskFields = { on_hold: 0 };
+  if (task.status !== "completed" && task.status !== "running") {
+    // Back onto the queue as Rerun would leave it: waiting, budget refilled,
+    // the terminal marker cleared so it can finish again. `started_at` is kept,
+    // as Rerun keeps it.
+    fields.status = "pending";
+    fields.attempts = 0;
+    fields.completed_at = null;
+  }
+  return db.updateTaskFields(id, fields)!;
+};
+
 export const deleteTask = (id: string): void => {
   getTask(id); // exists? report missing rather than deleting nothing.
   db.deleteTask(id);
@@ -156,7 +188,13 @@ export const setTaskStatus = (id: string, status: TaskStatus): db.TaskRow | unde
   }
   const fields: db.UpdatableTaskFields = { status };
   if (status === "running" && !task.started_at) fields.started_at = utcNow();
-  else if (TERMINAL.includes(status)) fields.completed_at = utcNow();
+  else if (TERMINAL.includes(status)) {
+    fields.completed_at = utcNow();
+    // A Task that is done is not held: there is nothing left to skip, and a
+    // held Task finished by hand would otherwise stay marked held in a tab
+    // where nothing offers to release it.
+    if (status === "completed") fields.on_hold = 0;
+  }
   else {
     // Back to pending is a fresh start: clear the attempt budget so a task
     // reset after using every run (e.g. Rerun past its ceiling) starts again

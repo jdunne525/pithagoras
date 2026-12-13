@@ -12,7 +12,7 @@ import { Markdown } from "./Markdown";
 import { useSessionEvents } from "../use-session-events";
 import { useFollowBottom } from "../use-follow-bottom";
 import { TaskTranscript } from "./TaskTranscript";
-import { LuArrowUp, LuCheck, LuChevronLeft, LuChevronRight, LuFileText, LuGripVertical, LuListChecks, LuPen, LuPlus, LuReply, LuRotateCcw, LuSquare, LuTrash2, LuX } from "react-icons/lu";
+import { LuArrowUp, LuCheck, LuChevronLeft, LuChevronRight, LuFileText, LuGripVertical, LuListChecks, LuPause, LuPen, LuPlay, LuPlus, LuReply, LuRotateCcw, LuSquare, LuTrash2, LuX } from "react-icons/lu";
 
 /**
  * A task in the workspace is not a session: it has no events, so what a task
@@ -44,6 +44,8 @@ interface MockTask {
       list shows `text`, which holds the title. */
   desc: string;
   status: TaskStatus;
+  /** Set aside by hand: the queue passes over it, and its run is not started. */
+  onHold: boolean;
   attempts: number;
   maxAttempts: number;
   startedAt?: string;
@@ -131,6 +133,7 @@ const mapTask = (row: Task): MockTask => ({
   text: row.title,
   desc: row.description,
   status: row.status,
+  onHold: !!row.on_hold,
   attempts: row.attempts,
   maxAttempts: row.max_attempts ?? Infinity,
   startedAt: row.started_at ? normDate(row.started_at) : undefined,
@@ -518,6 +521,21 @@ export function TaskWorkspace({ projectName, onBack, onTaskActivity }: { project
     }
   };
 
+  // Put a Task on hold, or take it off. A held Task is not queue work at all:
+  // the server's loop walks past it as though it were not in the list, and a run
+  // going on it is unwound by the hold itself, so it settles stopped with its
+  // attempt kept as history. Releasing it puts it back on the queue (pending,
+  // unless it is already done), which is why one control does both.
+  const toggleHold = async (id: string, held: boolean) => {
+    try {
+      const updated = held ? await api.holdTask(projectName, id) : await api.unholdTask(projectName, id);
+      setRows((prev) => prev.map((x) => (x.id === id ? mapTask(updated) : x)));
+      notifyActivity();
+    } catch {
+      setError(held ? "Could not put the task on hold." : "Could not take the task off hold.");
+    }
+  };
+
   // Project-level queue control (Phase 5): start/stop the server-owned loop for
   // this project only. This toggles automatic processing, not an individual task.
   const startQueue = async () => {
@@ -817,6 +835,10 @@ ${base}
                   onStart={() => task.status === "running" ? stop() : start(task.id)}
                   onRerun={() => rerun(task.id)}
                   onComplete={() => markComplete(task.id)}
+                  // A finished Task has nothing to set aside, and it is not on
+                  // the tab where this control is: the hold control stays off it
+                  // so the flag is only ever shown where it can also be released.
+                  onHold={task.status === "completed" ? undefined : () => toggleHold(task.id, !task.onHold)}
                   onRename={(title) => rename(task.id, title)}
                   onFollowUp={() => startFollowUp(task)}
                   onRemove={() => remove(task)}
@@ -852,11 +874,25 @@ ${base}
                   {selected.attempts}/{selected.maxAttempts}
                 </span>
               )}
+              {/* Held: said beside the title as well as on the row, so the Task
+                  opened below the list cannot read as ordinary queue work. On a
+                  narrow screen the row above already says it, so this gives the
+                  controls the room instead. */}
+              {selected.onHold ? (
+                <span
+                  className="shrink-0 hidden items-center gap-1 rounded-full bg-fg/5 px-2 py-0.5 text-[11px] text-fg-muted sm:inline-flex"
+                  title={t("The queue passes over this task")}
+                >
+                  <LuPause aria-hidden className="h-3 w-3" />
+                  {t("On hold")}
+                </span>
+              ) : null}
               <RunControls
                 task={selected}
                 onStart={() => selected.status === "running" ? stop() : start(selected.id)}
                 onRerun={() => rerun(selected.id)}
                 onComplete={() => markComplete(selected.id)}
+                onHold={selected.status === "completed" ? undefined : () => toggleHold(selected.id, !selected.onHold)}
               />
             </div>
 
@@ -942,9 +978,14 @@ ${base}
       reordered and run later via the project's Start queue button. It does not
       touch an existing attempt's history.
 
+    * Hold is the pause beside it: the Task is set aside, so the queue walks
+      past it, and the same button releases it again.
+
     There is intentionally no play/run (triangle) button here: Tasks are started
-    by running the project's autonomous queue, never by a per-task triangle. */
-function RunControls({ task, onStart, onRerun, onComplete }: { task: MockTask; onStart: () => void; onRerun?: () => void; onComplete?: () => void }) {
+    by running the project's autonomous queue, never by a per-task triangle. The
+    play mark on a held Task is that release, not a start — the Task goes back
+    onto the queue and the project's queue takes it in its own order. */
+function RunControls({ task, onStart, onRerun, onComplete, onHold }: { task: MockTask; onStart: () => void; onRerun?: () => void; onComplete?: () => void; onHold?: () => void }) {
   // Rerun is offered to every Task that has settled — failed, stopped or
   // completed — and to no others: a pending Task is already back on the queue
   // with nothing to reset, and a running one is refused by the server.
@@ -967,6 +1008,21 @@ function RunControls({ task, onStart, onRerun, onComplete }: { task: MockTask; o
         <ActionBtn title={t("Re-run task")} onClick={onRerun} aria-label={t("Re-run task")}>
           <LuRotateCcw className="h-3.5 w-3.5" />
         </ActionBtn>
+      ) : null}
+      {/* Hold, in both directions: pause to set the Task aside, play to let it
+          back into the queue. Offered wherever the Task is not finished — the
+          two places it is drawn agree, so a Task never reads held somewhere
+          the flag cannot be cleared. */}
+      {onHold ? (
+        task.onHold ? (
+          <ActionBtn title={t("Take off hold")} onClick={onHold} aria-label={t("Take off hold")}>
+            <LuPlay className="h-3.5 w-3.5" />
+          </ActionBtn>
+        ) : (
+          <ActionBtn title={t("Put on hold")} onClick={onHold} aria-label={t("Put on hold")}>
+            <LuPause className="h-3.5 w-3.5" />
+          </ActionBtn>
+        )
       ) : null}
       {/* Mark complete is available for every task that is not already done,
           no matter what state it is in — pending, running, failed or stopped. */}
@@ -994,6 +1050,7 @@ function TaskRow({
   onStart,
   onRerun,
   onComplete,
+  onHold,
   onRename,
   onFollowUp,
   onRemove,
@@ -1017,6 +1074,9 @@ function TaskRow({
   onStart: () => void;
   onRerun?: () => void;
   onComplete?: () => void;
+  /** Set this Task aside, or release it. Absent when there is nothing to hold:
+      a finished Task is already past the queue. */
+  onHold?: () => void;
   onRename?: (title: string) => void;
   /** Open the “New task” dialog pre-filled as a follow-up to this task. */
   onFollowUp?: () => void;
@@ -1181,7 +1241,7 @@ function TaskRow({
         onMove(from, task.id, below ? "after" : "before");
       }}
       onDragEnd={onDragEnd}
-      className={`group relative flex items-end gap-2 rounded-xl border px-2.5 py-1.5 transition ${dragging ? "opacity-50" : ""} ${selected ? "border-accent/60 bg-accent/5" : "border-line bg-raised/40"}`}
+      className={`group relative flex items-end gap-2 rounded-xl border px-2.5 py-1.5 transition ${dragging ? "opacity-50" : ""} ${task.onHold ? "border-dashed" : ""} ${selected ? "border-accent/60 bg-accent/5" : "border-line bg-raised/40"}`}
     >
       {/* Where a row carried by a finger would go: a line against the edge of
           this row that it would land beside, drawn by the row beside the one
@@ -1226,12 +1286,21 @@ function TaskRow({
                 only while running. A single truncate keeps the whole line from
                 spilling past the field's edge on narrow screens. */}
             <p className="min-w-0 mt-0.5 flex items-center gap-x-2 truncate text-[11px] text-fg-faint">
-              {task.status === "running" && <span className="working-text">{t("Working")}</span>}
               {elapsedText && <span className="tabular-nums">{elapsedText}</span>}
-              {task.status === "failed" && task.attempts < task.maxAttempts && <span>{t("Failed — run again")}</span>}
-              {task.status === "stopped" && <span>{t("Stopped")}</span>}
-              {task.status === "pending" && <span>{t("Waiting to start")}</span>}
-              {task.status === "completed" && <span>{t("Completed")}</span>}
+              {/* Held: that is what the row says about it, in place of the state
+                  words, because "waiting to start" over a Task the queue passes
+                  over would say the opposite of what is true. */}
+              {task.onHold ? (
+                <span className="text-fg-muted">{t("On hold")}</span>
+              ) : (
+                <>
+                  {task.status === "running" && <span className="working-text">{t("Working")}</span>}
+                  {task.status === "failed" && task.attempts < task.maxAttempts && <span>{t("Failed — run again")}</span>}
+                  {task.status === "stopped" && <span>{t("Stopped")}</span>}
+                  {task.status === "pending" && <span>{t("Waiting to start")}</span>}
+                  {task.status === "completed" && <span>{t("Completed")}</span>}
+                </>
+              )}
               {task.status !== "completed" && task.attempts >= task.maxAttempts && <span className="text-warn">{t("No attempts left")}</span>}
             </p>
           </button>
@@ -1244,7 +1313,7 @@ function TaskRow({
           </ActionBtn>
         )}
         {/* No play/run button here: tasks are started by running the project's queue, not by a per-task triangle. */}
-        <RunControls task={task} onStart={onStart} onRerun={onRerun} />
+        <RunControls task={task} onStart={onStart} onRerun={onRerun} onHold={onHold} />
         {onRename && !editing && (
           <ActionBtn title={t("Edit task")} onClick={() => setEditing(true)} aria-label={t("Edit task")}>
             <LuPen className="h-3.5 w-3.5" />

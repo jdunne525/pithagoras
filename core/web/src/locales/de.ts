@@ -1925,6 +1925,11 @@ const de: Locale = {
     "The video is ready": "Das Video ist fertig",
     "Loading the video": "Das Video wird geladen",
     "Making a video": "Erstellt ein Video",
+    // components/TaskWorkspace.tsx — putting a Task on hold
+    "On hold": "Pausiert",
+    "Put on hold": "Pausieren",
+    "Take off hold": "Pause beenden",
+    "The queue passes over this task": "Die Warteschlange überspringt diese Aufgabe",
     // Words the same in English as another, told apart by what they are (tc), and later additions
     "the primary user": "den Hauptnutzer",
     "all colleagues": "alle Kollegen",
