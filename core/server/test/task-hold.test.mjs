@@ -335,3 +335,63 @@ test("a Task held after its run errored out is not run again while held", async 
     await reset();
   }
 });
+
+test("a Task put on hold while its start waits for the room is not released into it when the room frees", async () => {
+  db.setSingleActiveSession(true);
+  const w = ws();
+  const holderTask = task(w);
+  const heldTask = task(w);
+  try {
+    // The first Task holds the room; its run is going.
+    execution.startTask(holderTask.id);
+    assert(await until(() => started.length === 1), "the first Task's run is going");
+    const holderPi = pis.get(started[0]);
+
+    // The second's start reaches the room gate and waits its turn behind it,
+    // the way any prompt does under the single-active setting.
+    execution.startTask(heldTask.id);
+    await flush(200);
+    assert.equal(started.length, 1, "its start waits for the room rather than starting beside the run");
+
+    // Set aside while it waits: the hold unwinds the queued start, and the
+    // waiting request dies with the unwinding rather than living on in the room's queue.
+    const held = await send(`/projects/anywhere/tasks/${heldTask.id}/hold`, "POST");
+    assert.deepEqual([held.body.status, held.body.on_hold], ["stopped", 1], "the queued start is unwound like any other");
+
+    // The first Task's end must not hand the room to it: a different Task's end
+    // is exactly when the room queue would release what waits there.
+    await holderPi.turn();
+    await holderPi.end(true);
+    assert(await until(() => db.getTask(holderTask.id).status === "completed"), "the holder finished its Task");
+    await flush(5000);
+    assert.equal(started.length, 1, "the room was not handed to the held Task's waiting start");
+    assert.equal(tasks.listAttemptsByTask(heldTask.id).length, 1, "its one stopped start stays its one start");
+  } finally {
+    queue.stopLoop(w);
+    db.setSingleActiveSession(false);
+    await endRunning();
+    await reset();
+  }
+});
+
+test("a line typed into a held Task's chat opens no attempt of it", () => {
+  const w = ws();
+  const t = task(w);
+  tasks.setTaskHold(t.id, true);
+  const sid = randomUUID();
+  db.createSession({ id: sid, title: t.title, workspace: w, executor: "host", kind: "task", auto_title: 0 });
+  const { attempt } = tasks.startAttempt(t.id, sid);
+  tasks.finishAttempt(attempt.id, "stopped");
+  tasks.setTaskStatus(t.id, "stopped");
+
+  // The chat is resumed: a message reached pi in a session this process never
+  // started, which is what adoption reads back from the attempt row.
+  const run = execution.adoptResumedRun(sid);
+  try {
+    assert.equal(tasks.listAttemptsByTask(t.id).length, 1, "no attempt of the held Task is opened by the resume");
+    assert.equal(db.getTask(t.id).status, "stopped", "the hold keeps the Task where the hold left it");
+    assert.equal(run?.watchOnly, true, "the chat is watched for its own end only");
+  } finally {
+    execution.abandonResumedRun(sid);
+  }
+});

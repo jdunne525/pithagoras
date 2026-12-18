@@ -722,6 +722,28 @@ const takeOverResumedRun = (sessionId: string): TaskRun | undefined => {
     console.log(`[portal] task ${task.id} follow-up watched in chat ${sessionId}`);
     return run;
   }
+  // A Task on hold is not work either, so a line typed into its chat opens no
+  // attempt of it and moves no state — the hold says nothing of the portal's may
+  // run on it, and an adoption is the portal running it. Watched exactly like a
+  // closed Task's follow-up, for the same reason: the end of the run is where a
+  // turn a compaction cut short is carried back on in the same conversation,
+  // and that belongs to the chat whether or not anything of the Task rides on it.
+  if (task.on_hold) {
+    const run: TaskRun = {
+      taskId: task.id,
+      sessionId,
+      // Read forward from this message: nothing of the Task's lifecycle is
+      // opened behind it, so there is no attempt to read past.
+      startSeq: db.latestSeq(),
+      ended: false,
+      watchOnly: true,
+    };
+    followUps.set(sessionId, run);
+    // The message is already on its way, so the run counts as working from here.
+    trackEnd(run, true);
+    console.log(`[portal] task ${task.id} is on hold; its chat watched without opening an attempt`);
+    return run;
+  }
   if (liveRunOf(task.id)) return undefined;
   // A run of this Task that has ended and is being judged: its outcome is on its
   // way to being written, and a resume taken up in that window would have the two

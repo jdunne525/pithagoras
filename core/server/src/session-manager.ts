@@ -5317,6 +5317,17 @@ class SessionManager extends EventEmitter {
 
   async abort(sessionId: string): Promise<void> {
     this.aborts.set(sessionId, (this.aborts.get(sessionId) ?? 0) + 1);
+    // A request this session was waiting its turn for dies with the Stop, the
+    // same as the run being unwound: it was asked while another session held
+    // the room, and the Stop now says this chat is not to work. That is exactly
+    // what a Task put on hold amounts to when the hold unwinds its queued start
+    // this way — and a request left in the queue would be released the moment
+    // the room freed, handing it to a different Task's end: the one shape of
+    // work a hold exists to prevent, a set-aside Task started by the hand-over
+    // of whatever ran before it.
+    if (this.singleActiveQueue.some((q) => q.sessionId === sessionId)) {
+      this.singleActiveQueue = this.singleActiveQueue.filter((q) => q.sessionId !== sessionId);
+    }
     const live = this.live.get(sessionId);
     if (!live?.client.running) {
       // Nothing to abort yet — but a compaction waiting on pi to start is
